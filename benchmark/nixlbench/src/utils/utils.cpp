@@ -565,10 +565,11 @@ validateDeviceAPIConfig() {
         if (xferBenchConfig::op_type != XFERBENCH_OP_READ) {
             return reject("backend GPUNETIO supports only op_type READ");
         }
-    } else if (xferBenchConfig::backend != XFERBENCH_BACKEND_UCX) {
-        return reject("backend must be UCX or GPUNETIO");
+    } else if (xferBenchConfig::backend != XFERBENCH_BACKEND_UCX &&
+               !(proxy && xferBenchConfig::backend == XFERBENCH_BACKEND_LIBFABRIC)) {
+        return reject("backend must be UCX or GPUNETIO, or LIBFABRIC with device_mode=proxy");
     } else if (xferBenchConfig::op_type != XFERBENCH_OP_WRITE) {
-        return reject("op_type must be WRITE with backend UCX");
+        return reject("op_type must be WRITE with backend UCX or LIBFABRIC");
     }
     if (xferBenchConfig::initiator_seg_type != XFERBENCH_SEG_TYPE_VRAM ||
         xferBenchConfig::target_seg_type != XFERBENCH_SEG_TYPE_VRAM) {
