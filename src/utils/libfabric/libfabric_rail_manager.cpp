@@ -194,9 +194,11 @@ private:
 };
 
 nixlLibfabricRailManager::nixlLibfabricRailManager(size_t striping_threshold,
-                                                   const nixl_b_params_t &custom_params)
+                                                   const nixl_b_params_t &custom_params,
+                                                   bool device_proxy)
     : striping_threshold_(striping_threshold),
-      runtime_(FI_HMEM_CUDA) {
+      runtime_(FI_HMEM_CUDA),
+      device_proxy_(device_proxy) {
     NIXL_DEBUG << "Creating rail manager with striping threshold: " << striping_threshold_
                << " bytes";
 
@@ -386,7 +388,7 @@ nixlLibfabricRailManager::createRails(const std::vector<std::string> &efa_device
 
         for (size_t i = 0; i < num_rails_; ++i) {
             rails_.emplace_back(std::make_unique<nixlLibfabricRail>(
-                efa_devices[i], provider_name, static_cast<uint16_t>(i), runtime_));
+                efa_devices[i], provider_name, static_cast<uint16_t>(i), runtime_, device_proxy_));
 
             // Initialize EFA device mapping
             efa_device_to_rail_map[efa_devices[i]] = i;

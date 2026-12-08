@@ -417,7 +417,8 @@ public:
     nixlLibfabricRail(const std::string &device,
                       const std::string &provider,
                       uint16_t id,
-                      enum fi_hmem_iface runtime);
+                      enum fi_hmem_iface runtime,
+                      bool device_proxy = false);
 
     /** Destroy rail and cleanup all libfabric resources */
     ~nixlLibfabricRail();

@@ -78,10 +78,12 @@ public:
      * network devices
      * @param striping_threshold Size threshold for enabling multi-rail striping
      * @param custom_params Backend parameters read during topology discovery
+     * @param device_proxy Rails serve the device proxy: request FI_ATOMIC and disable shm
      * @throws std::runtime_error if initialization fails
      */
-    nixlLibfabricRailManager(size_t striping_threshold,
-                             const nixl_b_params_t &custom_params = nixl_b_params_t());
+    explicit nixlLibfabricRailManager(size_t striping_threshold,
+                                      const nixl_b_params_t &custom_params = nixl_b_params_t(),
+                                      bool device_proxy = false);
     /** Destroy rail manager and cleanup all resources */
     ~nixlLibfabricRailManager();
 
@@ -428,6 +430,8 @@ private:
 
     // System runtime type (determined once at initialization)
     fi_hmem_iface runtime_;
+    /** Rails serve the device proxy: request FI_ATOMIC and keep intra-node traffic off shm. */
+    bool device_proxy_ = false;
 
     // Rail allocation
     std::vector<std::unique_ptr<nixlLibfabricRail>> rails_;

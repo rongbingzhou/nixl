@@ -409,7 +409,8 @@ DataRequestPool::allocate(nixlLibfabricReq::OpType op_type, uint32_t req_id) {
 nixlLibfabricRail::nixlLibfabricRail(const std::string &device,
                                      const std::string &provider,
                                      uint16_t id,
-                                     enum fi_hmem_iface runtime)
+                                     enum fi_hmem_iface runtime,
+                                     bool device_proxy)
     : rail_id(id),
       device_name(device),
       provider_name(provider),
@@ -475,7 +476,8 @@ nixlLibfabricRail::nixlLibfabricRail(const std::string &device,
 #endif
 
     try {
-        if (provider == "efa") {
+        // Only the device proxy posts atomics (its signals); the regular path does not need them.
+        if (device_proxy && provider == "efa") {
             hints->caps |= FI_ATOMIC;
         }
         // Get fabric info for this specific device - first try with FI_HMEM
@@ -586,8 +588,10 @@ nixlLibfabricRail::nixlLibfabricRail(const std::string &device,
         }
 
         // On runtimes the shm provider cannot serve, disable it so that intra-node
-        // transfers stay on the EFA path.
-        if (!shmProviderSupportsRuntime(runtime_)) {
+        // transfers stay on the EFA path. The device proxy disables it too: with one shm
+        // instance per rail, intra-node atomics and writes to GPU memory complete without
+        // reaching the peer (cudaIpcOpenMemHandle fails with cudaErrorAlreadyMapped).
+        if (!shmProviderSupportsRuntime(runtime_) || device_proxy) {
             const bool shared_memory_permitted = false;
             ret = fi_setopt(&endpoint->fid,
                             FI_OPT_ENDPOINT,
@@ -602,7 +606,7 @@ nixlLibfabricRail::nixlLibfabricRail(const std::string &device,
                     std::to_string(rail_id));
             }
             NIXL_INFO << "Disabled shared memory provider for rail " << rail_id
-                      << " (runtime has no shm support)";
+                      << (device_proxy ? " (device proxy)" : " (runtime has no shm support)");
         }
 
         if (provider_name == "efa") {
