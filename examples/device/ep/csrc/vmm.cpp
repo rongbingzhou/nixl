@@ -15,8 +15,10 @@
  * limitations under the License.
  */
 
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 
 #include "config.hpp"
 #include "vmm.hpp"
@@ -94,6 +96,17 @@ vmm_region::vmm_region(size_t size) {
 
             if (version < 11000) {
                 return; /* too old — fall back to cudaMalloc */
+            }
+
+            /* The LIBFABRIC (EFA) proxy cannot use fabric-handle VMM memory: CUDA IPC cannot
+             * export it (no NVLink direct pointers), and on P6-B300, where cuMemCreate with a
+             * fabric handle succeeds without IMEX, EFA puts and atomics into it complete but the
+             * GPU never sees them. Use cudaMalloc there unless NIXL_EP_FABRIC_VMM=1. */
+            const char *backend = std::getenv("NIXL_EP_BACKEND");
+            const bool libfabric = backend != nullptr && std::string(backend) == "LIBFABRIC";
+            if (std::getenv("NIXL_EP_DISABLE_FABRIC_VMM") != nullptr ||
+                (libfabric && std::getenv("NIXL_EP_FABRIC_VMM") == nullptr)) {
+                return; /* fall back to cudaMalloc */
             }
 
             int fab = 0;
