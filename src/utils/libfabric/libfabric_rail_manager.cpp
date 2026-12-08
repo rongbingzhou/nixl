@@ -17,6 +17,8 @@
  */
 
 #include "libfabric_rail_manager.h"
+
+#include <cstdlib>
 #include "libfabric/libfabric_common.h"
 #include "libfabric/libfabric_topology.h"
 #include "common/nixl_log.h"
@@ -225,6 +227,23 @@ nixlLibfabricRailManager::nixlLibfabricRailManager(size_t striping_threshold,
     // Get network devices from topology and create rails automatically
     std::vector<std::string> all_devices = topology->getAllDevices();
 
+    // Device proxy only: open several rails (endpoint + CQ) on each NIC, so that more proxy
+    // threads than NICs per GPU each own a rail instead of sharing one.
+    if (device_proxy_) {
+        const char *per_nic_env = std::getenv("NIXL_LIBFABRIC_RAILS_PER_NIC");
+        const size_t per_nic = per_nic_env ? std::max(1, std::atoi(per_nic_env)) : 1;
+        if (per_nic > 1) {
+            std::vector<std::string> expanded;
+            for (const auto &dev : all_devices) {
+                for (size_t k = 0; k < per_nic; ++k) {
+                    expanded.push_back(dev);
+                }
+            }
+            all_devices.swap(expanded);
+            NIXL_INFO << "Device proxy: " << per_nic << " rails per NIC";
+        }
+    }
+
     std::string selected_provider_name = topology->getProviderName();
 
     NIXL_DEBUG << "Got " << all_devices.size()
@@ -391,7 +410,7 @@ nixlLibfabricRailManager::createRails(const std::vector<std::string> &efa_device
                 efa_devices[i], provider_name, static_cast<uint16_t>(i), runtime_, device_proxy_));
 
             // Initialize EFA device mapping
-            efa_device_to_rail_map[efa_devices[i]] = i;
+            efa_device_to_rail_map[efa_devices[i]].push_back(i);
 
             NIXL_DEBUG << "Created rail " << i << " (device=" << efa_devices[i]
                        << ", provider=" << provider_name << ")";
@@ -786,15 +805,17 @@ nixlLibfabricRailManager::selectRailsForMemory(void *mem_addr,
         for (const std::string &efa_device : device_efa_devices) {
             auto it = efa_device_to_rail_map.find(efa_device);
             if (it != efa_device_to_rail_map.end()) {
-                // Bounds check: ensure rail index is valid
-                if (it->second < rails_.size()) {
-                    device_rails.push_back(it->second);
-                    NIXL_DEBUG << "VRAM memory " << mem_addr << " on device PCI "
-                               << device_pci_bus_id << " mapped to rail " << it->second
-                               << " (EFA device=" << efa_device << ")";
-                } else {
-                    NIXL_WARN << "EFA device " << efa_device << " maps to rail " << it->second
-                              << " but only " << rails_.size() << " rails available";
+                for (const size_t rail : it->second) {
+                    // Bounds check: ensure rail index is valid
+                    if (rail < rails_.size()) {
+                        device_rails.push_back(rail);
+                        NIXL_DEBUG << "VRAM memory " << mem_addr << " on device PCI "
+                                   << device_pci_bus_id << " mapped to rail " << rail
+                                   << " (EFA device=" << efa_device << ")";
+                    } else {
+                        NIXL_WARN << "EFA device " << efa_device << " maps to rail " << rail
+                                  << " but only " << rails_.size() << " rails available";
+                    }
                 }
             } else {
                 NIXL_WARN << "EFA device " << efa_device

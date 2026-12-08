@@ -441,7 +441,8 @@ private:
     std::unique_ptr<nixlLibfabricTopology> topology;
 
     // EFA device to rail mapping
-    std::unordered_map<std::string, size_t> efa_device_to_rail_map;
+    /** Rails opened on each device; more than one with NIXL_LIBFABRIC_RAILS_PER_NIC > 1. */
+    std::unordered_map<std::string, std::vector<size_t>> efa_device_to_rail_map;
 
     // active rails with reference counting (always positive)
     std::unordered_map<size_t, size_t> active_rails_;
