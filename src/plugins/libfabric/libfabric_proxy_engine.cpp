@@ -69,11 +69,10 @@ public:
         if (ring.anchor) {
             pollRails(ring.thread);
         }
-        while (!ring.signals.empty() && ring.puts_in_flight.front() == 0) {
+        while (!ring.signals.empty() && ring.epochDone()) {
             op &record = *ring.signals.front();
             ring.signals.pop_front();
             ring.puts_in_flight.pop_front();
-            ++ring.first_epoch;
             const nixl_status_t status = postSignal(ring, record);
             if (status != NIXL_IN_PROG) {
                 record.status = status;
@@ -116,7 +115,9 @@ private:
         const nixlLibfabricPublicMetadata *rmd = nullptr;
         size_t rail_id = 0;
         size_t remote_ep = 0;
-        size_t epoch = 0;
+        /** The PUT's epoch counter; completion may run on another thread, so it is atomic and
+         *  the record points at it (deque push_back/pop_front keep element addresses stable). */
+        std::atomic<uint32_t> *epoch_puts = nullptr;
         bool is_put = false;
         std::atomic<nixl_status_t> status = NIXL_IN_PROG;
     };
@@ -127,11 +128,21 @@ private:
         size_t next_rail = 0;
         size_t next_endpoint = 0;
         size_t atomic_rail = SIZE_MAX;
-        std::deque<uint32_t> puts_in_flight{0};
-        size_t first_epoch = 0;
+        /** In-flight PUTs per epoch; a signal opens a new epoch. Only the owning thread pushes
+         *  and pops; completions (possibly on another thread) only decrement. */
+        std::deque<std::atomic<uint32_t>> puts_in_flight;
         std::deque<op *> signals;
         uint32_t thread = 0;
         bool anchor = false;
+
+        ringState() {
+            puts_in_flight.emplace_back(0);
+        }
+
+        [[nodiscard]] bool
+        epochDone() const noexcept {
+            return puts_in_flight.front().load(std::memory_order_acquire) == 0;
+        }
     };
 
     [[nodiscard]] size_t
@@ -146,15 +157,22 @@ private:
         }
     }
 
+    /** Prefer the GPU's rails this thread owns (it polls their CQs). With more threads than
+     *  rails near the GPU a thread may own none; then it shares one, and the rail's owner reaps
+     *  its completions, which the thread-safe completion path allows. */
     [[nodiscard]] int
     selectRail(ringState &ring, const std::vector<size_t> &selected_rails) const noexcept {
+        if (selected_rails.empty()) {
+            return -1;
+        }
         for (size_t i = 0; i < selected_rails.size(); ++i) {
             const size_t rail_id = selected_rails[ring.next_rail++ % selected_rails.size()];
             if (rail_id % thread_count_ == ring.thread) {
                 return static_cast<int>(rail_id);
             }
         }
-        return -1;
+        return static_cast<int>(
+            selected_rails[(ring.thread + ring.next_rail++) % selected_rails.size()]);
     }
 
     nixl_status_t
@@ -193,12 +211,12 @@ private:
         record.remote_ep = endpoints[(remote.addr / sizeof(uint64_t)) % endpoints.size()];
         record.rail_id = ring.atomic_rail == SIZE_MAX ? ring.thread : ring.atomic_rail;
         record.is_put = false;
-        if (ring.signals.empty() && ring.puts_in_flight.front() == 0) {
+        if (ring.signals.empty() && ring.epochDone()) {
             return postSignal(ring, record);
         }
         record.status = NIXL_IN_PROG;
         ring.signals.push_back(&record);
-        ring.puts_in_flight.push_back(0);
+        ring.puts_in_flight.emplace_back(0);
         return NIXL_IN_PROG;
     }
 
@@ -231,22 +249,30 @@ private:
             return NIXL_ERR_BACKEND;
         }
         record.status = NIXL_IN_PROG;
-        record.epoch = ring.first_epoch + ring.puts_in_flight.size() - 1;
-        req->completion_callback = [&record, &ring](nixl_status_t status) {
-            if (record.is_put) {
-                --ring.puts_in_flight[record.epoch - ring.first_epoch];
+        record.epoch_puts = record.is_put ? &ring.puts_in_flight.back() : nullptr;
+        // May run on any thread that reads this rail's CQ (the rail's owner, an application
+        // thread in the base engine, or a thread retrying a post): touch only the record.
+        // The status store publishes the record back to the runtime, which may then reuse it,
+        // so it comes last.
+        req->completion_callback = [&record](nixl_status_t status) {
+            if (record.epoch_puts != nullptr) {
+                record.epoch_puts->fetch_sub(1, std::memory_order_acq_rel);
             }
-            record.status = status;
+            record.status.store(status, std::memory_order_release);
         };
 
+        // Count the PUT before posting: its completion can arrive on another thread at once.
+        if (record.epoch_puts != nullptr) {
+            record.epoch_puts->fetch_add(1, std::memory_order_relaxed);
+        }
         const nixl_status_t status =
             post_fn(rail, dest, remote_addr, rmd.rail_remote_key_list_[remote_ep], req);
         if (status != NIXL_SUCCESS) {
+            if (record.epoch_puts != nullptr) {
+                record.epoch_puts->fetch_sub(1, std::memory_order_relaxed);
+            }
             rail.releaseRequest(req);
             return status;
-        }
-        if (record.is_put) {
-            ++ring.puts_in_flight.back();
         }
         return NIXL_IN_PROG;
     }
